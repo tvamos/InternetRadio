@@ -670,25 +670,11 @@ uint16_t readTouchMedian(uint8_t command)
 
 bool getMappedTouch(LGFX& lcd, int& x, int& y)
 {
-  static uint32_t lastEmptyPollLog = 0;
+  static uint32_t lastInvalidSampleLog = 0;
   uint32_t now = millis();
   uint8_t  rot = lcd.getRotation();
   if (digitalRead(TP_IRQ) != LOW)
   {
-    if (now - lastEmptyPollLog >= 1000)
-    {
-      uint16_t rawX = readTouchChannel(0xD0);
-      uint16_t rawY = readTouchChannel(0x90);
-      Serial.printf(
-          "Touch idle: IRQ=HIGH, raw=(%u,%u), pins CS/SCLK/MOSI/MISO=%d/%d/%d/%d\n",
-          rawX,
-          rawY,
-          TP_CS,
-          TP_SCLK,
-          TP_MOSI,
-          TP_MISO);
-      lastEmptyPollLog = now;
-    }
     return false;
   }
 
@@ -696,10 +682,10 @@ bool getMappedTouch(LGFX& lcd, int& x, int& y)
   uint16_t rawY = readTouchMedian(0x90);
   if (rawX <= 128 || rawX > 3968 || rawY <= 128 || rawY > 3968)
   {
-    if (now - lastEmptyPollLog >= 1000)
+    if (now - lastInvalidSampleLog >= 1000)
     {
       Serial.printf("Touch IRQ=LOW but invalid raw sample=(%u,%u)\n", rawX, rawY);
-      lastEmptyPollLog = now;
+      lastInvalidSampleLog = now;
     }
     return false;
   }
