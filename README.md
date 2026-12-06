@@ -14,5 +14,3 @@ The user interface should offer the following options:
 - Navigation through the predefined station list
 - Saving and recalling the preferred station and volume
 - Saving a screenshot to SD card by touching the station number
-
-![img1](images/CYD_RadioGui.png)<br />Graphical User Interface
