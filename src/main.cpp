@@ -25,13 +25,9 @@
  *
  * Board        ESP32-2432S028R aka CYD or Cheap Yellow Display with ST7789 display
  *
- * Remarks      👉 No DAC such as the PCM5102, UDA1334A or VS1053B
- *              is required for output to the speaker connector, but then the
- *              touchpad is blocked because the DAC output pin GPIO_NUM_25 is
- *              used for the clock signal of the touchpad of the CYD.
- *
- *              It is better to use an external DAC, e.g. the UDA1334A for
- *              stereo headphones or 2 Max98357 for speakers.
+ * Remarks      The built-in 8-bit DAC on GPIO26 feeds the CYD's onboard mono
+ *              amplifier and speaker connector. GPIO25 remains available for
+ *              the touch clock.
  *
  *              To display metadata with correct german "Umlaute" we must
  *              supply a font with a coding range from 32 to 255. For this
@@ -48,41 +44,13 @@
  *
  *              👉 The new AudioTools library needs arduino framework 3.x.y
  *
- * Wiring
- * ------------ With external DAC UDA1334A -----------------------------
- *
- *                             .-----------------.
- *                  22  -->    o DIN             |
- *                  21  -->    o WSEL       UDA  |
- *                  27  -->    o BCLK      1334A |
- *                  3.3V-->    o Vin (3.3-5V)  +---- 3.5mm Stereo Headphone jack
- *                  GND -->    o GND           +----
- *                             `-----------------´
- *
- * ------------ With 2 external MAX98357A PCM Class D Amplifier --------
- *                             .-----------------.
- *                  21 -->     o LRC             |
- *                  27 -->     o BCLK       MAX  |
- *                  22 -->     o DIN       98357 |
- *                             o Gain            |   Spkr right
- *         5V Vin ---[560K]----o SD              |    _/|
- *                 GND -->     o GND             o---|  |
- *                 5V  -->     o Vin (5V)        o---|_ |
- *                             `-----------------´     \|
- *                             .-----------------.
- *                  21 -->     o LRC             |
- *                  27 -->     o BCLK       MAX  |
- *                  22 -->     o DIN       98357 |
- *                             o Gain            |   Spkr left
- *         5V Vin ---[180K]----o SD              |    _/|
- *                 GND -->     o GND             o---|  |
- *                 5V  -->     o Vin (5V)        o---|_ |
- *                             `-----------------´     \|
+ * Wiring       Connect a 4-8 ohm speaker to the CYD's speaker connector.
+ *              The amplifier output is bridge-tied; neither speaker terminal
+ *              should be connected to GND.
  *
  * References   https://github.com/pschatzmann
  *              https://github.com/pschatzmann/arduino-audio-tools
  *              https://github.com/pschatzmann/arduino-audio-tools/wiki/Volume-Control
- *              https://www.analog.com/media/en/technical-documentation/data-sheets/MAX98357A-MAX98357B.pdf
  *
  *              How to convert ttf fonts see:
  *              https://www.youtube.com/watch?v=L8MmTISmwZ8
@@ -122,9 +90,18 @@ const char  hostname[]        = "CYD-RADIO";
 const char  ssid[]            = "your_ssid";     // Replace with your actual WiFi ssid
 const char  password[]        = "your_password"; // Replace with your actual WiFi password
 
-const int I2S_BCKL = GPIO_NUM_27; // --> BCKL |               // 26 |
-const int I2S_WSEL = GPIO_NUM_21; // --> WSEL |UDA1334A       // 25 | when using spkr output
-const int I2S_DOUT = GPIO_NUM_22; // --> DIN  |               // 27 |
+constexpr float MAX_VOLUME_MULTIPLIER = 1.50f;
+
+class DacVolumeControl : public VolumeControl
+{
+public:
+  float getVolumeFactor(float volume) override
+  {
+    return limit(volume) * MAX_VOLUME_MULTIPLIER;
+  }
+};
+
+DacVolumeControl dacVolumeControl;
 
 const char autoConnectPrompt[] = R"(
 
@@ -138,13 +115,14 @@ const char autoConnectPrompt[] = R"(
 
 AsyncWebServer server(80);
 
-I2SConfig config;
+AnalogConfig dacConfig;
 ICYStream url(1024); // or use URLStream url(1024) but no meta data evailable
 
-I2SStream          i2s; // final output of decoded stream, fetched to the external DAC
-VolumeStream       volume(i2s);
-EncodedAudioStream dec(&volume, new MP3DecoderHelix()); // decode stream and route it to the volume control
-StreamCopy         copier(dec, url);                    // copies mp3-stream from url to the decoder
+AnalogAudioStream          dacOutput;
+ChannelFormatConverterStream monoOutput(static_cast<Print&>(dacOutput));
+VolumeStream               volume(static_cast<Print&>(monoOutput));
+EncodedAudioStream         dec(&volume, new MP3DecoderHelix());
+StreamCopy                 copier(dec, url);
 
 using Action       = void (&)(LGFX& lcd);
 using Radiostation = struct rs
@@ -198,7 +176,7 @@ Radiostation radioStation[] = {
 };
 constexpr int nbrRadiostations = sizeof(radioStation) / sizeof(radioStation[0]);
 int           currentStation   = 5;    // preselected station
-float         currentVolume    = 0.33; // initial loudness
+float         currentVolume    = 1.0; // initial loudness
 
 // Forward declaration of functions
 void firstStation();
@@ -338,9 +316,32 @@ std::vector<UiPanel*> UiPanel::panels;
 
 void startPlaying(int station, float loudness)
 {
-  i2s.begin(config);
+  dacOutput.config() = dacConfig;
+  if (!dacOutput.begin(dacConfig))
+  {
+    log_e("Failed to start the GPIO26 DAC output");
+    return;
+  }
+
+  const AudioInfo decodedAudioInfo(
+      dacConfig.sample_rate, 2, dacConfig.bits_per_sample);
+  if (!monoOutput.begin(decodedAudioInfo, 1))
+  {
+    log_e("Failed to initialize stereo-to-mono audio conversion");
+    dacOutput.end();
+    return;
+  }
+
   dec.begin();
-  volume.begin(config);
+  if (!volume.begin(decodedAudioInfo))
+  {
+    log_e("Failed to initialize audio volume control");
+    dec.end();
+    monoOutput.end();
+    dacOutput.end();
+    return;
+  }
+  volume.setVolumeControl(dacVolumeControl);
   volume.setVolume(loudness);
   UiHslider* s = static_cast<UiHslider*>(panelRadio->getButtons().at(1));
   s->slideToValue(loudness);
@@ -353,7 +354,8 @@ void stopPlaying()
   url.end();
   volume.end();
   dec.end();
-  i2s.end();
+  monoOutput.end();
+  dacOutput.end();
 }
 
 void firstStation()
@@ -569,7 +571,7 @@ void initPrefs()
   if (!prefs.isKey("STATION"))
   {
     prefs.putInt("STATION", 0);
-    prefs.putFloat("VOLUME", 0.33);
+    prefs.putFloat("VOLUME", 1.0);
   }
   else
   {
@@ -588,11 +590,14 @@ void initAudio()
   AudioLogger::instance().begin(Serial, AudioLogger::Error);
   url.setMetadataCallback(cbShowMetaData);
 
-  // configure i2s stream
-  config          = i2s.defaultConfig(TX_MODE);
-  config.pin_bck  = I2S_BCKL;
-  config.pin_ws   = I2S_WSEL;
-  config.pin_data = I2S_DOUT;
+  dacConfig = dacOutput.defaultConfig(TX_MODE);
+  dacConfig.channels = 1;
+  dacConfig.dac_mono_channel = DAC_CHANNEL_MASK_CH1;
+  // The APLL introduces audible static on the built-in DAC.
+  dacConfig.use_apll = false;
+  dacOutput.config() = dacConfig;
+  monoOutput.addNotifyAudioChange(dacOutput);
+  dec.decoder().addNotifyAudioChange(monoOutput);
   startPlaying(currentStation, currentVolume);
   log_i("==> done");
 }
