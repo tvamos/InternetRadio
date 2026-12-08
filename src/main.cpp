@@ -60,6 +60,9 @@
 #include <AudioTools.h>
 #include <AudioTools/AudioCodecs/CodecMP3Helix.h>
 #include <algorithm>
+#include <cstring>
+#include <vector>
+#include <SD.h>
 #include "AudioTools/Disk/AudioSourceURL.h"
 #include "AudioTools/Communication/AudioHttp.h"
 #include "Toolkit.h"
@@ -116,7 +119,24 @@ const char autoConnectPrompt[] = R"(
 AsyncWebServer server(80);
 
 AnalogConfig dacConfig;
-ICYStream url(1024); // or use URLStream url(1024) but no meta data evailable
+
+class RadioICYStream : public ICYStream
+{
+public:
+  using ICYStream::ICYStream;
+
+  void setReadTimeout(int timeoutMs)
+  {
+    this->url.setTimeout(timeoutMs);
+  }
+};
+
+RadioICYStream url(1024);
+bool           streamStarted = false;
+constexpr int  STREAM_READ_TIMEOUT_MS = 3000;
+constexpr uint32_t STREAM_STALL_TIMEOUT_MS = 10000;
+uint32_t       lastStreamDataAt = 0;
+size_t         lastStreamBytesRead = 0;
 
 AnalogAudioStream          dacOutput;
 ChannelFormatConverterStream monoOutput(static_cast<Print&>(dacOutput));
@@ -142,7 +162,10 @@ Preferences prefs;           // stores current station and volume
 
 extern GFXfont defaultFont;
 
-Radiostation radioStation[] = {
+constexpr size_t MAX_RADIOSTATIONS = 64;
+constexpr size_t MAX_STATIONS_FILE_SIZE = 4096;
+
+const Radiostation defaultRadioStations[] = {
     {"MDR-Klassik", "http://mdr-284350-0.cast.mdr.de/mdr/284350/0/mp3/high/stream.mp3"},
     {"SRF1 AG-SO", "http://stream.srg-ssr.ch/m/regi_ag_so/mp3_128"},
     {"SRF2", "http://stream.srg-ssr.ch/m/drs2/mp3_128"},
@@ -174,11 +197,15 @@ Radiostation radioStation[] = {
     {"ORF", "https://orf-live.ors-shoutcast.at/vbg-q1a"},
     {"Beatles Radio", "http://www.beatlesradio.com:8000/stream/1/"},
 };
-constexpr int nbrRadiostations = sizeof(radioStation) / sizeof(radioStation[0]);
-int           currentStation   = 5;    // preselected station
-float         currentVolume    = 1.0; // initial loudness
+Radiostation radioStation[MAX_RADIOSTATIONS];
+char         stationFileBuffer[MAX_STATIONS_FILE_SIZE + 1];
+int          nbrRadiostations = 0;
+int          currentStation   = 5;    // preselected station
+float        currentVolume    = 1.0; // initial loudness
 
 // Forward declaration of functions
+void setDefaultRadioStations();
+void loadRadioStations();
 void firstStation();
 void lastStation();
 void nextStation();
@@ -316,6 +343,7 @@ std::vector<UiPanel*> UiPanel::panels;
 
 void startPlaying(int station, float loudness)
 {
+  streamStarted = false;
   dacOutput.config() = dacConfig;
   if (!dacOutput.begin(dacConfig))
   {
@@ -345,11 +373,24 @@ void startPlaying(int station, float loudness)
   volume.setVolume(loudness);
   UiHslider* s = static_cast<UiHslider*>(panelRadio->getButtons().at(1));
   s->slideToValue(loudness);
-  url.begin(radioStation[station].url, "audio/mp3");
+  Serial.printf(
+      "Starting station %d: %s (%s)\n",
+      station,
+      radioStation[station].name,
+      radioStation[station].url);
+  streamStarted = url.begin(radioStation[station].url, "audio/mp3");
+  lastStreamBytesRead = url.totalRead();
+  lastStreamDataAt = millis();
+  if (!streamStarted)
+  {
+    Serial.printf("Failed to start stream for %s\n", radioStation[station].name);
+  }
 }
 
 void stopPlaying()
 {
+  streamStarted = false;
+  lastStreamDataAt = 0;
   // panelMetaData->show();
   url.end();
   volume.end();
@@ -409,6 +450,10 @@ void recallPreferences()
   currentStation = prefs.getInt("STATION");
   currentVolume  = prefs.getFloat("VOLUME");
   prefs.end();
+  if (currentStation < 0 || currentStation >= nbrRadiostations)
+  {
+    currentStation = 0;
+  }
   log_i("station=%d, volume=%f", currentStation, currentVolume);
   stopPlaying();
   startPlaying(currentStation, currentVolume);
@@ -422,8 +467,116 @@ void showCurrent()
   panelRadio->getButtons().at(0)->clearLabel();
   panelRadio->getButtons().at(0)->setLabel(radioStation[currentStation].name);
   Serial.printf_P(
-      PSTR("Current Station: %s --> %s\n"), radioStation[currentStation].name, radioStation[currentStation].url);
+      PSTR("Current Station: %s --> %s\n"),
+      radioStation[currentStation].name,
+      radioStation[currentStation].url);
 };
+
+char* trimStationField(char* field)
+{
+  while (*field == ' ' || *field == '\t' || *field == '\r')
+  {
+    field++;
+  }
+
+  char* end = field + strlen(field);
+  while (end > field && (end[-1] == ' ' || end[-1] == '\t' || end[-1] == '\r'))
+  {
+    *--end = '\0';
+  }
+  return field;
+}
+
+void setDefaultRadioStations()
+{
+  nbrRadiostations = sizeof(defaultRadioStations) / sizeof(defaultRadioStations[0]);
+  for (int i = 0; i < nbrRadiostations; i++)
+  {
+    radioStation[i] = defaultRadioStations[i];
+  }
+}
+
+void loadRadioStations()
+{
+  File file = SD.open("/stations.txt", FILE_READ);
+  if (!file)
+  {
+    log_w("Could not open /stations.txt; using built-in stations");
+    return;
+  }
+
+  size_t fileSize = file.size();
+  if (fileSize == 0 || fileSize > MAX_STATIONS_FILE_SIZE)
+  {
+    file.close();
+    log_w("/stations.txt is empty or too large; using built-in stations");
+    return;
+  }
+
+  size_t bytesRead = file.readBytes(stationFileBuffer, fileSize);
+  file.close();
+  if (bytesRead != fileSize)
+  {
+    log_w("Could not read all of /stations.txt; using built-in stations");
+    return;
+  }
+  stationFileBuffer[bytesRead] = '\0';
+
+  nbrRadiostations = 0;
+  char* line = stationFileBuffer;
+  while (*line != '\0')
+  {
+    char* nextLine = strchr(line, '\n');
+    if (nextLine != nullptr)
+    {
+      *nextLine = '\0';
+    }
+
+    char* entry = trimStationField(line);
+    if (*entry != '\0' && *entry != '#')
+    {
+      char* separator = strchr(entry, '|');
+      if (separator == nullptr)
+      {
+        log_w("Ignoring invalid station entry in /stations.txt");
+      }
+      else
+      {
+        *separator = '\0';
+        char* name = trimStationField(entry);
+        char* url  = trimStationField(separator + 1);
+        if (*name == '\0' || !(strncmp(url, "http://", 7) == 0 || strncmp(url, "https://", 8) == 0))
+        {
+          log_w("Ignoring station with an empty name or unsupported URL in /stations.txt");
+        }
+        else if (nbrRadiostations == MAX_RADIOSTATIONS)
+        {
+          setDefaultRadioStations();
+          log_w("/stations.txt has too many stations; using built-in stations");
+          return;
+        }
+        else
+        {
+          radioStation[nbrRadiostations++] = {name, url};
+        }
+      }
+    }
+
+    if (nextLine == nullptr)
+    {
+      break;
+    }
+    line = nextLine + 1;
+  }
+
+  if (nbrRadiostations == 0)
+  {
+    setDefaultRadioStations();
+    log_w("/stations.txt contains no valid stations; using built-in stations");
+    return;
+  }
+  log_i("Loaded %d radio stations from /stations.txt", nbrRadiostations);
+}
 
 /**
  * Save a screenshot to SD card
@@ -437,8 +590,11 @@ void takeScreenShot()
   strftime(buf, bufSize, "/Screenshots/Scr%Y%m%d_%H%M%S.bmp", &rtcTime);
   log_i("filename = %s", buf);
   stopPlaying();
-  SDCard::initSDCard(sdcardSPI);
-  if (SDCard::saveBmpToSD_24bit(lcd, buf))
+  if (!SDCard::initSDCard(sdcardSPI))
+  {
+    log_e("Could not initialize SD card for screenshot");
+  }
+  else if (SDCard::saveBmpToSD_24bit(lcd, buf))
   {
     log_i("screenshot %s saved to SD card", buf);
   }
@@ -557,7 +713,7 @@ void printPrefs()
 {
   prefs.begin("SETTINGS", true);
   Serial.printf("STATION    %d\n", prefs.getInt("STATION"));
-  Serial.printf("VOLUME     %4.2f\n", prefs.getInt("VOLUME"));
+  Serial.printf("VOLUME     %4.2f\n", prefs.getFloat("VOLUME"));
   prefs.end();
 }
 
@@ -578,6 +734,10 @@ void initPrefs()
     currentStation = prefs.getInt("STATION");
     currentVolume  = prefs.getFloat("VOLUME");
   }
+  if (currentStation < 0 || currentStation >= nbrRadiostations)
+  {
+    currentStation = 0;
+  }
   prefs.end();
   log_n("==> done");
 }
@@ -588,6 +748,7 @@ void initPrefs()
 void initAudio()
 {
   AudioLogger::instance().begin(Serial, AudioLogger::Error);
+  url.setReadTimeout(STREAM_READ_TIMEOUT_MS);
   url.setMetadataCallback(cbShowMetaData);
 
   dacConfig = dacOutput.defaultConfig(TX_MODE);
@@ -760,6 +921,20 @@ void setup()
   server.begin();
   Serial.printf("Web server listening at http://%s/\n", WiFi.localIP().toString().c_str());
 
+  setDefaultRadioStations();
+  if (SDCard::initSDCard(sdcardSPI))
+  {
+    SDCard::printSDCardInfo();
+    SDCard::listFiles(SD.open("/"));
+    loadRadioStations();
+    SD.end();
+  }
+  else
+  {
+    log_w("SD card unavailable; using built-in stations");
+  }
+  sdcardSPI.end(); // stop SPI bus for SD card to free the SPI bus for the touchpad
+
   initPrefs();  // initialize volume and station from Preferences
   printPrefs(); // print current station and volume to serial monitor
   initPanels();
@@ -767,17 +942,11 @@ void setup()
   if (WiFi.status() == WL_CONNECTED)
   {
     ipAddress = WiFi.localIP().toString();
-  }
-  else if (WiFi.getMode() & WIFI_AP)
+  }  else if (WiFi.getMode() & WIFI_AP)
   {
     ipAddress = WiFi.softAPIP().toString();
   }
   panelTitle->setIPAddress(ipAddress);
-  SDCard::initSDCard(sdcardSPI);
-  SDCard::printSDCardInfo();       // print information about the SD card
-  SDCard::listFiles(SD.open("/")); // list all files in the root directory of the SD card
-  SD.end();                        // stop SD card to free the SPI bus for the touchpad
-  sdcardSPI.end();                 // stop SPI bus for SD card to free the SPI bus for the touchpad
   initTouchPolling();
   Serial.println("Touch polling active over software SPI; tap the display to log coordinates.");
   initAudio();
@@ -805,5 +974,39 @@ void loop()
     vTaskDelay(pdMS_TO_TICKS(200));
   }
 
-  copier.copy();
+  if (streamStarted)
+  {
+    uint32_t copyStartedAt = millis();
+    copier.copy();
+    uint32_t copyDuration = millis() - copyStartedAt;
+    if (copyDuration > 1000)
+    {
+      Serial.printf(
+          "Audio copy delayed %lu ms at station %d (%s)\n",
+          static_cast<unsigned long>(copyDuration),
+          currentStation,
+          radioStation[currentStation].name);
+    }
+
+    size_t bytesRead = url.totalRead();
+    if (bytesRead != lastStreamBytesRead)
+    {
+      lastStreamBytesRead = bytesRead;
+      lastStreamDataAt = millis();
+    }
+    else if (millis() - lastStreamDataAt >= STREAM_STALL_TIMEOUT_MS)
+    {
+      Serial.printf(
+          "No stream data for %lu ms at station %d (%s); reconnecting\n",
+          static_cast<unsigned long>(millis() - lastStreamDataAt),
+          currentStation,
+          radioStation[currentStation].name);
+      stopPlaying();
+      startPlaying(currentStation, currentVolume);
+    }
+  }
+  else
+  {
+    vTaskDelay(pdMS_TO_TICKS(10));
+  }
 }

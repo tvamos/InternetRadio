@@ -4,7 +4,7 @@
 
 namespace SDCard
 {
-  void initSDCard(SPIClass& spi);
+  bool initSDCard(SPIClass& spi);
   void printSDCardInfo();
   void listFiles(File dir, int indent = 0);
 } // namespace SDCard

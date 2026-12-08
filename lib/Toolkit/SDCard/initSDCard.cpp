@@ -12,14 +12,19 @@ namespace SDCard
    * in main.cpp
    * and pass sdcardSPI as argument to initSDcard()
    */
-  void initSDCard(SPIClass& spi)
+  bool initSDCard(SPIClass& spi)
   {
     // Use custom SPI class
     spi.begin(TF_SCLK, TF_MISO, TF_MOSI, TF_CS);
-    if (!SD.begin(TF_CS, spi)) // 👉 Use default frequency of 4MHz
+    if (!SD.begin(TF_CS, spi)) // Use default frequency of 4MHz
+    {
       log_e("==> SD.begin failed!");
+      return false;
+    }
     else
       log_e("==> done");
+
+    return true;
 
     // Use default VSPI with pins 5, 18, 19, 23 (CS, SCLK, MISO, MOSI)
     /*     if (!SD.begin()) // 👉 Use default frequency of 4MHz

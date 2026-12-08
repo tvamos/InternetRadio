@@ -1,0 +1,32 @@
+# Copy this file to the root of the mSD card as /stations.txt.
+# One station per line: station name|HTTP(S) stream URL
+MDR-Klassik|http://mdr-284350-0.cast.mdr.de/mdr/284350/0/mp3/high/stream.mp3
+SRF1 AG-SO|http://stream.srg-ssr.ch/m/regi_ag_so/mp3_128
+SRF2|http://stream.srg-ssr.ch/m/drs2/mp3_128
+SRF3|http://stream.srg-ssr.ch/m/drs3/mp3_128
+SRF4 NEWS|http://stream.srg-ssr.ch/m/drs4news/mp3_128
+SWISS CLASSIC|http://stream.srg-ssr.ch/m/rsc_de/mp3_128
+SWISS JAZZ|http://stream.srg-ssr.ch/m/rsj/mp3_128
+Svizra Rumantscha|http://stream.srg-ssr.ch/m/rr/mp3_128
+SRF Virus|http://streaming.swisstxt.ch/m/drsvirus/mp3_128
+MUSIKWELLE|http://stream.srg-ssr.ch/m/drsmw/mp3_128
+BLASMUSIK|http://stream.bayerwaldradio.com/allesblasmusik
+Klassik Radio|http://live.streams.klassikradio.de/klassikradio-deutschland/stream/mp3
+Radio Classique|http://radioclassique.ice.infomaniak.ch/radioclassique-high.mp3
+France Musique|http://icecast.radiofrance.fr/francemusique-midfi.mp3
+France Musique Plus|http://icecast.radiofrance.fr/francemusiqueclassiqueplus-midfi.mp3
+France Inter Paris (FIP)|http://icecast.radiofrance.fr/fip-midfi.mp3
+BR Klassik|https://dispatcher.rndfnk.com/br/brklassik/live/mp3/mid
+DLF|http://st01.dlf.de/dlf/01/128/mp3/stream.mp3
+WDR|https://wdr-wdr2-rheinland.icecastssl.wdr.de/wdr/wdr2/rheinland/mp3/128/stream.mp3
+WDR 1 Live|http://www.wdr.de/wdrlive/media/einslive.m3u
+SWR1 BW|https://liveradio.swr.de/sw282p3/swr1bw/
+SWR2|https://liveradio.swr.de/sw282p3/swr2/
+SWR3|https://liveradio.swr.de/sw282p3/swr3/
+SWR4 BW|https://liveradio.swr.de/sw282p3/swr4bw/
+Blues Mobile|https://strm112.1.fm/blues_mobile_mp3
+Jazz MMX|http://jazz.streamr.ru/jazz-64.mp3
+HIT Radio FFH MP3|http://mp3.ffh.de/radioffh/hqlivestream.mp3
+Capital London|http://vis.media-ice.musicradio.com/CapitalMP3
+ORF|https://orf-live.ors-shoutcast.at/vbg-q1a
+Beatles Radio|http://www.beatlesradio.com:8000/stream/1/
